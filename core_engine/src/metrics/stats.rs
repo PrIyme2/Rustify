@@ -490,7 +490,7 @@ pub fn compute(events: &[Event], from: i64, to: i64, zone: &Zone) -> Stats {
         let hour = (local.rem_euclid(DAY_MS) / 3_600_000) as usize;
         stats.total_ms += e.listened_ms;
         stats.ms_by_hour[hour] += e.listened_ms;
-        if e.listened_ms > 0 {
+        if e.listened_ms > 0 || e.counted {
             days.insert(day);
         }
         if e.counted {
@@ -689,5 +689,28 @@ mod tests {
         let stats = compute(&events, 10 * DAY_MS, 20 * DAY_MS, &Zone::default());
         assert_eq!((stats.total_plays, stats.previous_plays), (1, 1));
         assert_eq!(compute(&events, 0, 20 * DAY_MS, &Zone::default()).previous_plays, 0);
+    }
+
+    #[test]
+    fn takeout_plays_without_duration_count_towards_days_and_tops() {
+        let takeout_play = Event {
+            track_id: "ytm:abc123".into(),
+            track_name: "Joga".into(),
+            artist_ids: vec!["UC1".into()],
+            artist_names: vec!["Björk".into()],
+            started_at: 2 * DAY_MS,
+            listened_ms: 0,
+            counted: true,
+            source: "ytm".into(),
+            origin: Some(super::super::ORIGIN_YTM_TAKEOUT.into()),
+            ..Event::default()
+        };
+        let stats = compute(&[takeout_play], 0, 3 * DAY_MS, &Zone::default());
+        assert_eq!(stats.total_plays, 1);
+        assert_eq!(stats.total_ms, 0);
+        assert_eq!(stats.days_listened, 1);
+        assert_eq!(stats.top_tracks[0].key, "ytm:abc123");
+        assert_eq!(stats.top_artists[0].name, "Björk");
+        assert_eq!(stats.longest_streak_days, 1);
     }
 }

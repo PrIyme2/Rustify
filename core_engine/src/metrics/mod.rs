@@ -31,6 +31,7 @@ pub mod stats;
 
 use crate::env::{Env, EnvError};
 use crate::links::{self, LinkTarget};
+use crate::types::id::TrackId;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
@@ -48,6 +49,7 @@ pub const ORIGIN_EXTENDED: &str = "spotify-extended";
 pub const ORIGIN_LEGACY: &str = "spotify-legacy";
 /// Read from the account's "recently played" ([`recent`]): the app never saw it play.
 pub const ORIGIN_RECENT: &str = "spotify-recent";
+pub const ORIGIN_YTM_TAKEOUT: &str = "ytm-takeout";
 
 /// One play. Field names are the ones `metrics.json` always had, so old files read unchanged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -261,8 +263,9 @@ impl ImportKeys {
     }
 }
 
-/// Imports a history file: Rustify's own events, Spotify's Extended Streaming History or the legacy
-/// `StreamingHistory*.json`, as a JSON array or an object with an `events` array.
+/// Imports a history file: Rustify's own events, Spotify's Extended Streaming History, the legacy
+/// `StreamingHistory*.json`, or Google Takeout YouTube Music exports (`watch-history.json` /
+/// `MyActivity.json`), as a JSON array or an object with an `events` array.
 ///
 /// Nothing is ever dropped to make room. Duplicates — the same file twice, overlapping exports, or
 /// the same plays imported before 4.0 — are skipped.
@@ -334,6 +337,10 @@ pub fn normalise(item: &Value) -> Option<Event> {
         return Some(spotify_event(name, text("artistName"), String::new(), String::new(), end, played, ORIGIN_LEGACY));
     }
 
+    if obj.contains_key("time") && (obj.contains_key("header") || obj.contains_key("titleUrl")) {
+        return normalise_takeout(obj);
+    }
+
     let name = text("master_metadata_track_name");
     if name.trim().is_empty() {
         return None;
@@ -379,14 +386,144 @@ fn spotify_event(
     }
 }
 
-/// `2024-05-01T12:34:56Z`, optionally with fractional seconds. The Extended export's `ts`.
+/// Google Takeout YouTube / YouTube Music (`watch-history.json` / `MyActivity.json`) entry.
+fn normalise_takeout(obj: &serde_json::Map<String, Value>) -> Option<Event> {
+    if obj
+        .get("details")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .filter_map(|d| d.get("name").and_then(Value::as_str))
+                .any(|n| n.contains("Google Ads"))
+        })
+    {
+        return None;
+    }
+
+    let header = obj.get("header").and_then(Value::as_str).unwrap_or("");
+    let title_url = obj.get("titleUrl").and_then(Value::as_str).unwrap_or("");
+    let is_ytm = header.eq_ignore_ascii_case("YouTube Music")
+        || url::Url::parse(title_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("music.youtube.com")))
+            .unwrap_or(false);
+    if !is_ytm {
+        return None;
+    }
+
+    let started_at = parse_iso_utc(obj.get("time")?.as_str()?)?;
+    let track_name = strip_takeout_title(obj.get("title").and_then(Value::as_str).unwrap_or(""));
+    if track_name.is_empty()
+        || track_name.starts_with("http://")
+        || track_name.starts_with("https://")
+        || matches!(
+            track_name.to_ascii_lowercase().as_str(),
+            "a video that has been removed"
+                | "a private video"
+                | "ein entferntes video"
+                | "ein privates video"
+        )
+    {
+        return None;
+    }
+
+    let track_id = match links::parse(title_url) {
+        Some(LinkTarget::YtmTrack(id)) => TrackId::Ytm(id).to_string(),
+        _ => String::new(),
+    };
+
+    let (artist_names, artist_ids) = obj
+        .get("subtitles")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_object)
+        .map(|sub| {
+            let name = strip_topic_suffix(sub.get("name").and_then(Value::as_str).unwrap_or(""));
+            let names = if name.is_empty() { Vec::new() } else { vec![name.to_string()] };
+            let id = sub
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(links::parse)
+                .and_then(|t| match t {
+                    LinkTarget::YtmArtist(id) => Some(id),
+                    _ => None,
+                });
+            let ids = match (names.is_empty(), id) {
+                (false, Some(id)) => vec![id],
+                _ => Vec::new(),
+            };
+            (names, ids)
+        })
+        .unwrap_or_default();
+
+    Some(Event {
+        track_id,
+        track_name: track_name.to_string(),
+        artist_ids,
+        artist_names,
+        started_at,
+        listened_ms: 0,
+        counted: true,
+        completed: false,
+        source: "ytm".into(),
+        origin: Some(ORIGIN_YTM_TAKEOUT.into()),
+        ..Event::default()
+    })
+}
+
+fn strip_takeout_title(raw: &str) -> &str {
+    let t = raw.trim();
+    const PREFIXES: &[&str] = &[
+        "Watched ",
+        "Angesehen: ",
+        "Aufgerufen: ",
+        "Has visto ",
+        "Viste ",
+        "Vous avez regardé ",
+        "Hai guardato ",
+        "Assistiu a ",
+        "Gekeken naar ",
+        "Obejrzano: ",
+    ];
+    for p in PREFIXES {
+        if let Some(rest) = t.strip_prefix(p) {
+            return rest.trim();
+        }
+    }
+    if let Some(rest) = t.strip_suffix("を視聴しました") {
+        return rest.trim();
+    }
+    t
+}
+
+fn strip_topic_suffix(raw: &str) -> &str {
+    let t = raw.trim();
+    for suffix in [" - Topic", " - Thema", " - Tema", " - Thème", " - トピック"] {
+        if let Some(rest) = t.strip_suffix(suffix) {
+            return rest.trim();
+        }
+    }
+    t
+}
+
+/// `2024-05-01T12:34:56Z` (with optional fractional seconds or `±HH:MM` offset).
 fn parse_iso_utc(text: &str) -> Option<i64> {
-    let text = text.trim().strip_suffix('Z')?;
-    let (date, time) = text.split_once('T')?;
-    let time = time.split('.').next()?;
+    let text = text.trim();
+    let (date, rest) = text.split_once('T')?;
+    let (time_part, offset_ms) = if let Some(t) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
+        (t, 0i64)
+    } else if let Some(pos) = rest.rfind(['+', '-']) {
+        let sign = if rest.as_bytes()[pos] == b'-' { -1i64 } else { 1i64 };
+        let (oh, om) = rest[pos + 1..].split_once(':')?;
+        let offset = sign * (oh.parse::<i64>().ok()? * 60 + om.parse::<i64>().ok()?) * 60_000;
+        (&rest[..pos], offset)
+    } else {
+        return None;
+    };
+    let time = time_part.split('.').next()?;
     let mut t = time.split(':').map(|p| p.parse::<i64>().ok());
     let (h, m, s) = (t.next()??, t.next()??, t.next()??);
-    Some(day_ms(date)? + ((h * 60 + m) * 60 + s) * 1000)
+    Some(day_ms(date)? + ((h * 60 + m) * 60 + s) * 1000 - offset_ms)
 }
 
 /// `2024-05-01 12:34`, UTC. The legacy export's `endTime`.
@@ -566,5 +703,123 @@ mod tests {
         let episode = serde_json::json!({"ts": "2024-05-01T12:00:00Z", "ms_played": 1000,
             "master_metadata_track_name": null, "episode_name": "Ep"});
         assert!(normalise(&episode).is_none());
+    }
+
+    fn takeout(header: &str, title: &str, url: &str, artist: &str, channel: &str, time: &str) -> Value {
+        serde_json::json!({
+            "header": header,
+            "title": title,
+            "titleUrl": url,
+            "subtitles": [{"name": artist, "url": channel}],
+            "time": time,
+            "products": ["YouTube"],
+        })
+    }
+
+    #[test]
+    fn google_takeout_ytm_parses_and_filters_correctly() {
+        let en = takeout(
+            "YouTube Music",
+            "Watched Joga",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+            "Björk - Topic",
+            "https://www.youtube.com/channel/UC12345",
+            "2024-05-01T12:34:56.789Z",
+        );
+        let ev = normalise(&en).expect("EN YTM takeout should parse");
+        assert_eq!(ev.track_id, "ytm:dQw4w9WgXcQ");
+        assert_eq!(ev.track_name, "Joga");
+        assert_eq!(ev.artist_names, vec!["Björk"]);
+        assert_eq!(ev.artist_ids, vec!["UC12345"]);
+        assert_eq!(ev.started_at, parse_iso_utc("2024-05-01T12:34:56Z").unwrap());
+        assert_eq!(ev.listened_ms, 0);
+        assert!(ev.counted);
+        assert_eq!(ev.source, "ytm");
+        assert_eq!(ev.origin.as_deref(), Some(ORIGIN_YTM_TAKEOUT));
+
+        // German locale + timezone offset + music.youtube.com URL even if header is generic.
+        let de = takeout(
+            "YouTube",
+            "Angesehen: 99 Luftballons",
+            "https://music.youtube.com/watch?v=abcDEF12345",
+            "Nena - Thema",
+            "https://www.youtube.com/channel/UC999",
+            "2024-07-01T14:00:00+02:00",
+        );
+        let ev_de = normalise(&de).expect("DE YTM takeout should parse");
+        assert_eq!(ev_de.track_id, "ytm:abcDEF12345");
+        assert_eq!(ev_de.track_name, "99 Luftballons");
+        assert_eq!(ev_de.artist_names, vec!["Nena"]);
+        assert_eq!(ev_de.started_at, parse_iso_utc("2024-07-01T12:00:00Z").unwrap());
+
+        // Regular YouTube video, ad, and removed video are ignored.
+        let regular_yt = takeout(
+            "YouTube",
+            "Watched Rust Tutorial",
+            "https://www.youtube.com/watch?v=vid123",
+            "Channel",
+            "https://www.youtube.com/channel/UC0",
+            "2024-05-01T12:00:00Z",
+        );
+        assert!(normalise(&regular_yt).is_none());
+
+        let ad = serde_json::json!({
+            "header": "YouTube Music",
+            "title": "Watched Promo",
+            "titleUrl": "https://music.youtube.com/watch?v=ad1",
+            "time": "2024-05-01T12:00:00Z",
+            "details": [{"name": "From Google Ads"}],
+        });
+        assert!(normalise(&ad).is_none());
+
+        let removed = serde_json::json!({
+            "header": "YouTube Music",
+            "title": "Watched a video that has been removed",
+            "time": "2024-05-01T12:00:00Z",
+        });
+        assert!(normalise(&removed).is_none());
+    }
+
+    #[tokio::test]
+    async fn google_takeout_merges_with_spotify_and_deduplicates_on_reimport() {
+        let _guard = mock::lock_and_reset();
+        let sp_file = serde_json::to_string(&vec![extended(
+            "spotify:track:sp1",
+            "2024-05-01T11:00:00Z",
+            180_000,
+        )])
+        .unwrap();
+        assert_eq!(import::<MockEnv>(&sp_file).await.unwrap().added, 1);
+
+        let ytm_file = serde_json::to_string(&vec![
+            takeout(
+                "YouTube Music",
+                "Watched Track A",
+                "https://music.youtube.com/watch?v=yt1",
+                "Artist A - Topic",
+                "https://www.youtube.com/channel/UC1",
+                "2024-05-01T12:00:00Z",
+            ),
+            takeout(
+                "YouTube",
+                "Watched Non-Music Video",
+                "https://www.youtube.com/watch?v=yt2",
+                "Vlogger",
+                "https://www.youtube.com/channel/UC2",
+                "2024-05-01T12:05:00Z",
+            ),
+        ])
+        .unwrap();
+        let first = import::<MockEnv>(&ytm_file).await.unwrap();
+        assert_eq!((first.read, first.added, first.duplicates), (1, 1, 0));
+
+        let second = import::<MockEnv>(&ytm_file).await.unwrap();
+        assert_eq!((second.read, second.added, second.duplicates), (1, 0, 1));
+
+        let all = load_all::<MockEnv>().await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].source, "spotify");
+        assert_eq!(all[1].source, "ytm");
+        assert_eq!(all[1].track_id, "ytm:yt1");
     }
 }

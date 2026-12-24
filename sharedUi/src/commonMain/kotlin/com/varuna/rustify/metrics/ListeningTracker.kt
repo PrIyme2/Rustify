@@ -201,8 +201,9 @@ class ListeningTracker(
         }
 
         /**
-         * Imports a listening history: a Rustify export, Spotify's Extended Streaming History, or the
-         * legacy `StreamingHistory*.json`. Duplicates are skipped and nothing is ever dropped.
+         * Imports a listening history: a Rustify export, Spotify's Extended Streaming History, the
+         * legacy `StreamingHistory*.json`, or Google Takeout YouTube Music exports
+         * (`watch-history.json` / `MyActivity.json`). Duplicates are skipped and nothing is ever dropped.
          */
         suspend fun importHistory(platform: AppPlatform, bytes: ByteArray): PlayImportReport {
             migrateLegacyFile(platform)
