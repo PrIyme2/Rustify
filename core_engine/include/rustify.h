@@ -91,7 +91,7 @@ extern "C" {
  *   devicesSend {to, body}  devicesLeave {}
  *   ytmTrack {id}
  *   ytmRadio {id}
- *   ytmSignIn {cookie}  ytmSignOut {}  ytmLibrary {}  ytmPlaylist {id}  ytmLike {videoId, liked}
+ *   ytmSignIn {cookie}  ytmSignOut {}  ytmLibrary {}  ytmSyncHistory {}  ytmPlaylist {id}  ytmLike {videoId, liked}
  *   ytmCreatePlaylist {title, videoIds}  ytmAddToPlaylist {id, videoIds}
  *   dspInfo {}  dspBench {n, iterations}  dspMatBench {n, iterations}
  *   dspAnalyze {samples, sampleRate, bands, kernel}  dspTonal {samples, sampleRate, reset}

@@ -75,6 +75,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq libclang-dev
           cargo install cargo-ndk --locked
           ./gradlew :app:assembleDebug --no-daemon
           ls -lh app/build/outputs/apk/debug/
