@@ -131,6 +131,8 @@ object YtmAccountSession {
             problem = if (read.missing.isEmpty()) null else Problem.NETWORK
             readAt = currentTimeMillis()
             keep()
+            // Sync recent YTM listening history (including autoplay plays) into Listening Metrics.
+            scope.launch(Dispatchers.IO) { runCatching { CoreRequests.ytmSyncHistory() } }
             LibraryChanges.notifyChanged()
         } catch (e: CancellationException) {
             throw e

@@ -38,6 +38,7 @@ const TIMEOUT_MS: u64 = 15_000;
 /// The most songs read from the account at once: a page is a hundred, and each is a request.
 const LIKED_MAX: usize = 1_000;
 const SHELF_MAX: usize = 200;
+const HISTORY_MAX: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AccountError {
@@ -300,6 +301,72 @@ async fn reader() -> Result<RustyPipeQuery, AccountError> {
         .map_err(read_error)?;
     *READER_PIPE.lock().unwrap_or_else(|e| e.into_inner()) = Some((account.cookie.clone(), rp.clone()));
     Ok(rp.query().authenticated())
+}
+
+/// Authenticated `rustypipe` query if signed in, `None` when signed out or unreachable.
+pub(crate) async fn authenticated_reader() -> Option<RustyPipeQuery> {
+    if !is_signed_in() {
+        return None;
+    }
+    reader().await.ok()
+}
+
+/// Syncs the account's recent YouTube Music listening history (`FEmusic_history`, including
+/// autoplay plays from the official YTM app) into Listening Metrics with automatic deduplication.
+pub async fn sync_history<E: Env>() -> Result<crate::metrics::ImportReport, AccountError> {
+    let q = reader().await?;
+    let mut history = bounded("music_history", q.music_history())
+        .await
+        .ok_or_else(|| AccountError::Network("timed out".into()))?
+        .map_err(read_error)?;
+    let _ = bounded("music_history more", history.extend_limit(&q, HISTORY_MAX)).await;
+    let today_day_ms = E::now_ms().div_euclid(86_400_000) * 86_400_000;
+    let events: Vec<crate::metrics::Event> = history
+        .items
+        .iter()
+        .filter_map(|h| history_item_to_event(h, today_day_ms))
+        .collect();
+    crate::metrics::import_events::<E>(&events).await.map_err(AccountError::from)
+}
+
+fn history_item_to_event(
+    h: &rustypipe::model::HistoryItem<rustypipe::model::TrackItem>,
+    fallback_day_ms: i64,
+) -> Option<crate::metrics::Event> {
+    let t = &h.item;
+    if t.name.trim().is_empty() || t.id.trim().is_empty() {
+        return None;
+    }
+    let started_at = match h.playback_date {
+        Some(d) => {
+            crate::calendar::days_from_civil(d.year() as i64, u8::from(d.month()) as u32, d.day() as u32)
+                * 86_400_000
+        }
+        None => fallback_day_ms,
+    };
+    let artist_names: Vec<String> = t.artists.iter().map(|a| a.name.clone()).collect();
+    let artist_ids: Vec<String> = t.artists.iter().map(|a| a.id.clone().unwrap_or_default()).collect();
+    let (album_id, album_name) = match &t.album {
+        Some(a) => (a.id.clone(), a.name.clone()),
+        None => (String::new(), String::new()),
+    };
+    Some(crate::metrics::Event {
+        track_id: crate::types::id::TrackId::Ytm(t.id.clone()).to_string(),
+        track_name: t.name.clone(),
+        artist_ids,
+        artist_names,
+        album_id,
+        album_name,
+        image_url: t.cover.last().map(|c| c.url.clone()).unwrap_or_default(),
+        duration_ms: i64::from(t.duration.unwrap_or(0)) * 1000,
+        started_at,
+        listened_ms: 0,
+        counted: true,
+        completed: false,
+        source: "ytm".into(),
+        origin: Some(crate::metrics::ORIGIN_YTM_HISTORY.into()),
+        ..crate::metrics::Event::default()
+    })
 }
 
 /// The account's library, in the shapes the app's YouTube Music screens already draw.

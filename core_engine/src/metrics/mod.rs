@@ -50,6 +50,7 @@ pub const ORIGIN_LEGACY: &str = "spotify-legacy";
 /// Read from the account's "recently played" ([`recent`]): the app never saw it play.
 pub const ORIGIN_RECENT: &str = "spotify-recent";
 pub const ORIGIN_YTM_TAKEOUT: &str = "ytm-takeout";
+pub const ORIGIN_YTM_HISTORY: &str = "ytm-history";
 
 /// One play. Field names are the ones `metrics.json` always had, so old files read unchanged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -291,6 +292,11 @@ pub async fn import<E: Env>(json_text: &str) -> Result<ImportReport, EnvError> {
     add::<E>(incoming, &load_all::<E>().await?).await
 }
 
+/// Deduplicates and appends pre-normalised [`Event`]s (used by automatic YTM history sync).
+pub async fn import_events<E: Env>(events: &[Event]) -> Result<ImportReport, EnvError> {
+    add::<E>(events.to_vec(), &load_all::<E>().await?).await
+}
+
 /// Appends those of `incoming` that `existing` does not have yet.
 async fn add<E: Env>(incoming: Vec<Event>, existing: &[Event]) -> Result<ImportReport, EnvError> {
     let mut keys = ImportKeys::of(existing);
@@ -512,13 +518,12 @@ fn parse_iso_utc(text: &str) -> Option<i64> {
     let (date, rest) = text.split_once('T')?;
     let (time_part, offset_ms) = if let Some(t) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
         (t, 0i64)
-    } else if let Some(pos) = rest.rfind(['+', '-']) {
+    } else {
+        let pos = rest.rfind(['+', '-'])?;
         let sign = if rest.as_bytes()[pos] == b'-' { -1i64 } else { 1i64 };
         let (oh, om) = rest[pos + 1..].split_once(':')?;
         let offset = sign * (oh.parse::<i64>().ok()? * 60 + om.parse::<i64>().ok()?) * 60_000;
         (&rest[..pos], offset)
-    } else {
-        return None;
     };
     let time = time_part.split('.').next()?;
     let mut t = time.split(':').map(|p| p.parse::<i64>().ok());

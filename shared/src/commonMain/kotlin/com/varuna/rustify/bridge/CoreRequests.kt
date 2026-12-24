@@ -134,6 +134,7 @@ object CoreRequests {
     suspend fun ytmSignIn(cookie: String): YtmAccount = decodeCheckedWire(ask("ytmSignIn") { put("cookie", cookie) })
     suspend fun ytmSignOut() = done("ytmSignOut")
     suspend fun ytmLibrary(): YtmAccountLibrary = decodeCheckedWire(ask("ytmLibrary"))
+    suspend fun ytmSyncHistory(): com.varuna.rustify.metrics.PlayImportReport = decodeCheckedWire(ask("ytmSyncHistory"))
     suspend fun ytmPlaylist(id: String): YtmPlaylist = decodeCheckedWire(ask("ytmPlaylist") { put("id", id) })
     suspend fun ytmLike(videoId: String, liked: Boolean) = done("ytmLike") { put("videoId", videoId); put("liked", liked) }
     suspend fun ytmCreatePlaylist(title: String, videoIds: List<String>): String =

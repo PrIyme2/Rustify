@@ -325,7 +325,22 @@ pub async fn ytm_home(seeds: &[String]) -> YtmHome {
         shelves: vec![],
     };
     let Ok(rp) = get_client() else { return empty };
-    let seed = seeds.iter().find(|s| !s.is_empty()).map(String::as_str);
+    let auth = super::account::authenticated_reader().await;
+    let mut seed = seeds.iter().find(|s| !s.is_empty()).map(String::as_str);
+
+    // Fetch recent YTM account history when signed in so Quick Picks & Home reflect the user's
+    // actual YTM listening (including autoplay).
+    let account_history: Vec<YtmTrack> = match &auth {
+        Some(q) => bounded("music_history_home", q.music_history())
+            .await
+            .and_then(Result::ok)
+            .map(|p| p.items.iter().map(|h| map_track(&h.item)).collect())
+            .unwrap_or_default(),
+        None => vec![],
+    };
+    if seed.is_none() {
+        seed = account_history.first().map(|t| t.video_id.as_str());
+    }
 
     // One query each: the futures borrow them, so they have to outlive the join.
     let (qg, qc, qa, qv, qr) = (rp.query(), rp.query(), rp.query(), rp.query(), rp.query());
@@ -369,7 +384,6 @@ pub async fn ytm_home(seeds: &[String]) -> YtmHome {
     // without this the quick picks, the home's first shelf, were missing until something was played.
     // A radio from the newest music video stands in, one request more and only in that case.
     let mut radio = radio;
-    let mut seed = seed;
     let top_empty = charts.as_ref().is_none_or(|c| c.top_tracks.is_empty());
     if seed.is_none() && trending.is_empty() && top_empty {
         if let Some(first) = new_videos.as_ref().and_then(|v| v.first()) {
@@ -382,6 +396,12 @@ pub async fn ytm_home(seeds: &[String]) -> YtmHome {
         }
     }
     let mut shelves = vec![quick_picks(seed, radio, &trending)];
+    if !account_history.is_empty() {
+        let mut h = shelf("ytm_history", "tracks");
+        h.title = "YouTube Music History".to_string();
+        h.tracks = account_history;
+        shelves.push(h);
+    }
     if let Some(c) = &charts {
         let mut top = shelf("top_songs", "ranked");
         top.tracks = c.top_tracks.iter().map(map_track).collect();
