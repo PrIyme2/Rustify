@@ -395,6 +395,7 @@ pub async fn ytm_home(seeds: &[String]) -> YtmHome {
             }
         }
     }
+    let has_seed = seed.is_some();
     let mut shelves = vec![quick_picks(seed, radio, &trending)];
     if !account_history.is_empty() {
         let mut h = shelf("ytm_history", "tracks");
@@ -417,7 +418,7 @@ pub async fn ytm_home(seeds: &[String]) -> YtmHome {
         s.artists = c.artists.iter().map(map_artist_item).collect();
         shelves.push(s);
         // The quick picks fell back to trending when there was no seed; do not show it twice.
-        if seed.is_some() {
+        if has_seed {
             let mut t = shelf("trending", "tracks");
             t.tracks = trending.clone();
             shelves.push(t);
