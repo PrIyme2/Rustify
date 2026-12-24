@@ -76,6 +76,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq libclang-dev
+          export LIBCLANG_PATH="$(dirname "$(find /usr/lib -name 'libclang*.so*' | head -n 1)")"
+          echo "Using LIBCLANG_PATH=$LIBCLANG_PATH"
           cargo install cargo-ndk --locked
           ./gradlew :app:assembleDebug --no-daemon
           ls -lh app/build/outputs/apk/debug/

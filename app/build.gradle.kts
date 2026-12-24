@@ -316,10 +316,13 @@ targets.forEach { target ->
         val clangDir = if (isWindows) {
             file("${effectiveNdkDir.absolutePath}/toolchains/llvm/prebuilt/$hostTag/bin")
         } else {
-            file("${effectiveNdkDir.absolutePath}/toolchains/llvm/prebuilt/$hostTag/lib64")
+            listOf("lib64", "lib")
+                .map { file("${effectiveNdkDir.absolutePath}/toolchains/llvm/prebuilt/$hostTag/$it") }
+                .firstOrNull { it.exists() }
+                ?: file("${effectiveNdkDir.absolutePath}/toolchains/llvm/prebuilt/$hostTag/lib64")
         }
 
-        environment("LIBCLANG_PATH", clangDir.absolutePath)
+        environment("LIBCLANG_PATH", System.getenv("LIBCLANG_PATH")?.takeIf { it.isNotBlank() } ?: clangDir.absolutePath)
         if (isWindows) {
             // On Windows, libclang.dll depends on other DLLs in the same folder. We append it to PATH.
             val currentPath = System.getenv("PATH") ?: ""
