@@ -45,11 +45,11 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v5
       - shell: bash
-        run: ./gradlew -Prustify.desktop=true :desktopApp:createDistributable :desktopApp:packageDistributionForCurrentOS --no-daemon
+        run: ./gradlew -Prustify.desktop=true :desktopApp:packageExe --no-daemon
       - uses: actions/upload-artifact@v7
         with:
-          name: rustify-windows
-          path: desktopApp/build/compose/binaries/main/
+          name: rustify-windows-setup
+          path: desktopApp/build/compose/binaries/main/exe/*.exe
           if-no-files-found: error
 
   android-apk:
@@ -71,7 +71,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v5
-      - name: Install cargo-ndk and build APKs
+      - name: Install cargo-ndk and build R8 release arm64 APK
         shell: bash
         run: |
           set -euo pipefail
@@ -79,10 +79,17 @@ jobs:
           export LIBCLANG_PATH="$(dirname "$(find /usr/lib -name 'libclang*.so*' | head -n 1)")"
           echo "Using LIBCLANG_PATH=$LIBCLANG_PATH"
           cargo install cargo-ndk --locked
-          ./gradlew :app:assembleDebug --no-daemon
-          ls -lh app/build/outputs/apk/debug/
+          keytool -genkeypair -v -keystore "$RUNNER_TEMP/fork-release.jks" \
+            -storepass rustifyfork -keypass rustifyfork -alias rustify \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=RustifyFork"
+          ./gradlew :app:assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/fork-release.jks" \
+            -Pandroid.injected.signing.store.password=rustifyfork \
+            -Pandroid.injected.signing.key.alias=rustify \
+            -Pandroid.injected.signing.key.password=rustifyfork
+          ls -lh app/build/outputs/apk/release/
       - uses: actions/upload-artifact@v7
         with:
-          name: rustify-android-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: rustify-android-arm64-release
+          path: app/build/outputs/apk/release/app-arm64-v8a-release.apk
           if-no-files-found: error
